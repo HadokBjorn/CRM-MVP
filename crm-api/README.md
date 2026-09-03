@@ -1,98 +1,76 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# crm-api
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Backend do CRM (inspirado no Wealthbox) para assessores de investimento. NestJS 11 + Prisma 7 + Postgres. Veja [CONTEXT.md](./CONTEXT.md) para o escopo e a arquitetura de referência do projeto completo.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## Stack
 
-## Description
+- **NestJS 11** — módulos: Households, Contacts, Activities, Opportunities, Tasks (+ Health).
+- **Prisma 7 / PostgreSQL** — schema multi-tenant (`Account` como raiz do isolamento).
+- **class-validator / class-transformer** — validação de DTOs (`ValidationPipe` global).
+- **Auth stub** — `AuthGuard` + `RolesGuard` prontos para trocar por `nest-keycloak-connect` (ver seção Auth abaixo).
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
-
-## Project setup
+## Setup
 
 ```bash
-$ pnpm install
+pnpm install
+
+# sobe o Postgres do CRM (porta 5435)
+docker compose up -d
+
+# aplica o schema no banco
+pnpm exec prisma migrate dev --name init
+
+# cria o Account/User de desenvolvimento usados pelo AuthGuard stub
+pnpm run seed
+
+# sobe a API em watch mode (http://localhost:3000/api)
+pnpm run start:dev
 ```
 
-## Compile and run the project
+Variáveis de ambiente: copie `.env.example` para `.env` (já vem pronto para o `docker-compose.yml` deste repo — Postgres em `localhost:5435`, database `crm_app`).
+
+> O Keycloak (pasta `../keycloack`) sobe separado, em `localhost:8080`, e ainda não está integrado — ver seção Auth.
+
+## Auth (stub atual)
+
+Não há Keycloak integrado ainda. `AuthGuard` (`src/common/auth/auth.guard.ts`) aceita qualquer request e injeta um usuário fixo de desenvolvimento (`accountId: dev-account`, criado pelo `pnpm run seed`). Alterne o papel com o header `x-dev-role`:
 
 ```bash
-# development
-$ pnpm run start
-
-# watch mode
-$ pnpm run start:dev
-
-# production mode
-$ pnpm run start:prod
+curl http://localhost:3000/api/households \
+  -H "x-dev-role: ADMIN"
 ```
 
-## Run tests
+Sem o header, o papel é `ADVISOR`. Endpoints de exclusão (`DELETE`) exigem `ADMIN` — é o exemplo já wired de `@Roles()` + `RolesGuard`.
+
+Quando o Keycloak entrar: trocar `AuthGuard` por um guard real (`nest-keycloak-connect`) que popule `request.user` no formato de `RequestUser` (`src/common/auth/request-user.interface.ts`) — nenhum controller ou service precisa mudar.
+
+## Módulos e rotas
+
+| Módulo | Rotas |
+| --- | --- |
+| Health | `GET /api/health` |
+| Households | `GET,POST /api/households`, `GET,PATCH,DELETE /api/households/:id` |
+| Contacts | `GET,POST /api/contacts` (`?search=&householdId=`), `GET,PATCH,DELETE /api/contacts/:id` |
+| Activities | `GET,POST /api/contacts/:contactId/activities`, `PATCH,DELETE /api/activities/:id` |
+| Opportunities | `GET,POST /api/opportunities`, `GET,PATCH,DELETE /api/opportunities/:id` |
+| Tasks | `GET,POST /api/tasks` (`?status=&assigneeId=`), `GET,PATCH,DELETE /api/tasks/:id` |
+
+## Scripts úteis
 
 ```bash
-# unit tests
-$ pnpm run test
-
-# e2e tests
-$ pnpm run test:e2e
-
-# test coverage
-$ pnpm run test:cov
+pnpm run start:dev        # API em watch mode
+pnpm run build             # compila para dist/
+pnpm run lint               # eslint --fix
+pnpm run format              # prettier --write
+pnpm run prisma:migrate       # nova migration a partir do schema
+pnpm run prisma:generate       # regenera o client (roda automático após migrate)
+pnpm run seed                   # cria o Account/User de dev
 ```
 
-## Deployment
+## Próximos passos (roadmap, ver CONTEXT.md)
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ pnpm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+1. Integração real com Keycloak (`nest-keycloak-connect`), substituindo o `AuthGuard` stub.
+2. Workflows trigger-action (ex.: `EventEmitter2` disparando criação de Task ao criar Contact).
+3. Feed social em tempo real via WebSocket (Socket.io) sobre o módulo Activities.
+4. Audit log (quem alterou o quê, quando).
+5. Frontend React (Vite + React Query, pipeline de oportunidades com drag & drop).

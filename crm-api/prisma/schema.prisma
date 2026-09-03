@@ -1,15 +1,224 @@
 // This is your Prisma schema file,
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
-
 generator client {
-  provider        = "prisma-client"
-  output          = "../src/generated/prisma"
-  moduleFormat    = "cjs"
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
 }
 
 datasource db {
   provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+/// Papel do usuário dentro do escritório (Account). Mapeado a partir das
+/// roles do Keycloak quando a autenticação for integrada.
+enum Role {
+  ADMIN
+  ADVISOR
+}
+
+/// Estágio de uma oportunidade dentro do pipeline comercial.
+enum OpportunityStage {
+  PROSPECTING
+  QUALIFICATION
+  PROPOSAL
+  NEGOTIATION
+  WON
+  LOST
+}
+
+/// Tipo de interação registrada no feed de atividades de um contato.
+enum ActivityType {
+  NOTE
+  CALL
+  EMAIL
+  MEETING
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+// ---------------------------------------------------------------------------
+// Tenant / Identity
+// ---------------------------------------------------------------------------
+
+/// Escritório/empresa de assessoria. Raiz do isolamento multi-tenant: toda
+/// entidade de negócio pendura, direta ou indiretamente, de um Account.
+model Account {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users        User[]
+  households   Household[]
+  contacts     Contact[]
+  opportunities Opportunity[]
+  tasks        Task[]
+  activities   Activity[]
+
+  @@map("accounts")
+}
+
+/// Assessor de investimentos (ou admin). O `keycloakId` é o `sub` do token
+/// OIDC — fica nullable por enquanto porque a autenticação ainda não está
+/// integrada (ver AuthGuard stub em src/common/guards).
+model User {
+  id         String   @id @default(cuid())
+  keycloakId String?  @unique
+  name       String
+  email      String   @unique
+  role       Role     @default(ADVISOR)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  ownedOpportunities Opportunity[] @relation("OpportunityOwner")
+  assignedTasks      Task[]        @relation("TaskAssignee")
+  activities         Activity[]    @relation("ActivityAuthor")
+
+  @@index([accountId])
+  @@map("users")
+}
+
+// ---------------------------------------------------------------------------
+// Core CRM entities
+// ---------------------------------------------------------------------------
+
+/// Grupo familiar — diferencial do domínio financeiro: contatos de uma
+/// mesma família são geridos como uma unidade (patrimônio, oportunidades).
+model Household {
+  id        String   @id @default(cuid())
+  name      String
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  contacts Contact[]
+
+  @@index([accountId])
+  @@map("households")
+}
+
+/// Cliente (ou lead) do escritório.
+model Contact {
+  id        String   @id @default(cuid())
+  firstName String
+  lastName  String
+  email     String?
+  phone     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  householdId String?
+  household   Household? @relation(fields: [householdId], references: [id], onDelete: SetNull)
+
+  activities    Activity[]
+  opportunities Opportunity[]
+  tasks         Task[]
+
+  @@index([accountId])
+  @@index([householdId])
+  @@map("contacts")
+}
+
+/// Nota/interação do feed social de um contato (base para o feed em tempo
+/// real via WebSocket, a implementar em etapa futura).
+model Activity {
+  id        String       @id @default(cuid())
+  type      ActivityType @default(NOTE)
+  content   String
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  contactId String
+  contact   Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  authorId String?
+  author   User?   @relation("ActivityAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([accountId])
+  @@index([contactId])
+  @@map("activities")
+}
+
+/// Negócio/oportunidade dentro do pipeline comercial.
+model Opportunity {
+  id        String           @id @default(cuid())
+  title     String
+  amount    Decimal?         @db.Decimal(14, 2)
+  stage     OpportunityStage @default(PROSPECTING)
+  closeDate DateTime?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  contactId String
+  contact   Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  ownerId String?
+  owner   User?   @relation("OpportunityOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+
+  tasks Task[]
+
+  @@index([accountId])
+  @@index([contactId])
+  @@map("opportunities")
+}
+
+/// Tarefa acionável, isolada ou gerada por um workflow (ex.: "criar tarefa
+/// automática após novo contato").
+model Task {
+  id          String       @id @default(cuid())
+  title       String
+  description String?
+  status      TaskStatus   @default(PENDING)
+  priority    TaskPriority @default(MEDIUM)
+  dueDate     DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  assigneeId String?
+  assignee   User?   @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  contactId String?
+  contact   Contact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+
+  opportunityId String?
+  opportunity   Opportunity? @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
+
+  @@index([accountId])
+  @@index([assigneeId])
+  @@map("tasks")
 }
